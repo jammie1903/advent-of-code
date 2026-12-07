@@ -1,7 +1,7 @@
 const fs = require("fs/promises");
 const path = require("path");
 
-const currentYear = 2025;
+const currentYear = 2026;
 
 const target = process.argv[process.argv.length - 1].replace(/[^0-9\.]/g, "");
 const testRun = process.argv[process.argv.length - 2].includes("test");
