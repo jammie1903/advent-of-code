@@ -1,16 +1,13 @@
-import re
 import sys
-content = sys.argv[1]
+from functools import lru_cache
 
+content = sys.argv[1]
 rows = content.splitlines()
 
 seed = None
 passwordStart = None
 passwordLength = None
 
-# Seed: abcde
-# Password start: 60
-# Password length: 8
 for row in rows:
   if row.startswith("Seed: "):
     seed = row[len("Seed: "):]
@@ -19,25 +16,43 @@ for row in rows:
   elif row.startswith("Password length: "):
     passwordLength = int(row[len("Password length: "):])
 
-requiredLength = passwordStart + passwordLength
+passwordStart += 100000000000000
 
 
-chunk = 1
-y = chunk
+def findChunk(position: int) -> int:
+  low = 1
+  high = position
 
-while y < requiredLength:
-  chunk+=1
-  y += chunk
+  while low < high:
+    middle = (low + high) // 2
+    lengthAtMiddle = len(seed) + middle * (middle + 1) // 2
+    if lengthAtMiddle < position:
+      low = middle + 1
+    else:
+      high = middle
 
-print (y, chunk)
+  return low
 
-x = 1
-while len(seed) <= chunk + passwordLength:
-  subset = seed[x-1: x-1+x]
-  reversedSubset = subset[::-1]
-  seed = seed + reversedSubset
-  x += 1
 
-print("OUTPUT:", seed)
-# print("OUTPUT:", seed[-chunk:-(chunk-passwordLength)][::-1])
+@lru_cache(maxsize=None)
+def charAt(position: int) -> str:
+  if position <= len(seed):
+    return seed[position - 1]
+
+  chunk = findChunk(position)
+  previousLength = len(seed) + (chunk - 1) * chunk // 2
+  chunkOffset = position - previousLength - 1
+
+  # Chunk k contains the reversed version of positions k through 2k-1
+  # of the seed as it existed before chunk k was appended.
+  sourcePosition = 2 * chunk - 1 - chunkOffset
+  return charAt(sourcePosition)
+
+
+password = ''.join(
+  charAt(position)
+  for position in range(passwordStart, passwordStart + passwordLength)
+)
+
+print("OUTPUT:", password)
 
