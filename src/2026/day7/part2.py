@@ -1,4 +1,6 @@
 from __future__ import annotations
+from fractions import Fraction
+
 import re
 import sys
 
@@ -8,6 +10,22 @@ rows = content.splitlines()
 
 allLocationData: dict[str, LocationData] = dict()
 resolutionCount = 0
+allIds: list[str] = []
+
+def getIdIndex(id: str):
+  if id not in allIds:
+    allIds.append(id)
+  return allIds.index(id)
+
+class MatrixRow:
+  def __init__(self):
+    self.value = [Fraction(0) for _ in range(len(allIds) + 1)]
+
+  def setCoefficient(self, name: str, coefficient: int):
+    self.value[getIdIndex(name)] = Fraction(coefficient)
+
+  def setConstant(self, value: int):
+    self.value[-1] = Fraction(value)
 
 class LocationData:
   def __init__(self, id: str, dependencies: list[str]):
@@ -15,82 +33,64 @@ class LocationData:
     self.dependencies = dependencies
     self.coordinates: tuple[int, int] | None = None
     self.resolved = False
+    # register the id indexes early
+    getIdIndex(id)
+    for dep in self.dependencies:
+      getIdIndex(dep)
 
-  def resolve(self, callerChain: list[str] = [], shouldPrint = True):
+  def resolve(self, callerChain: tuple[str, ...] | None = None):
+    if callerChain is None:
+      callerChain = ()
     if (self.id in callerChain):
       return False
-    # if shouldPrint:
-      # print(f"Resolving {self.id}, callerChain={callerChain}")
     if self.resolved:
-      # if shouldPrint:
-        # print(f"Previously resolved {self.id} with coordinates {self.coordinates}")
       return True
+
     for dependencyId in self.dependencies:
       if dependencyId not in allLocationData:
-        # Print this one anyway
-        print(f"Dependency {dependencyId} not found for {self.id}")
         return False
       dependency = allLocationData[dependencyId]
-      if not dependency.resolve(callerChain + [self.id]):
-        # if shouldPrint:
-          # print(f"Failed to resolve dependency {dependencyId} for {self.id}")
+      if not dependency.resolved:
         return False
     self.calculate()
     self.resolved = True
+    sys.stdout.flush()
     global resolutionCount
     resolutionCount += 1
-    # if shouldPrint:
-      # print(f"Resolved {self.id} with coordinates {self.coordinates}")
     return True
 
   def calculate(self):
     raise NotImplementedError()
 
-  def _format(self, indent: int = 0) -> str:
-    dependencyIds = [
-      dependency.id if isinstance(dependency, LocationData) else dependency
-      for dependency in self.dependencies
-    ]
-    return (
-      f"{' ' * indent}{type(self).__name__}(id={self.id}, dependencies={dependencyIds}, "
-      f"coordinates={self.coordinates}, resolved={self.resolved})"
-    )
+  def getDependencyString(self, dependency: str, showResolvedDependencyNames = True):
+    dep = allLocationData.get(dependency)
+    if dep is not None and dep.coordinates is not None:
+      if showResolvedDependencyNames:
+        return f"[{dependency}]{dep.coordinates}"
+      return f"{dep.coordinates}"
+    return "[" + dependency + "]"
 
-  def _tree_children(self) -> list[tuple[str, LocationData]]:
-    return [
-      (f"dependency {dependencyId}", allLocationData[dependencyId])
-      for dependencyId in self.dependencies
-      if dependencyId in allLocationData
-    ]
+  def getFormula(self, showResolvedDependencyNames = True) -> str:
+    return f"{self.coordinates}"
 
-  def _format_tree(self, indent: int = 0, visited: set[int] | None = None) -> str:
-    if visited is None:
-      visited = set()
-    objectId = id(self)
-    if objectId in visited:
-      return ""
+  def getFullFormula(self):
+    return f"{self.id} = {self.getFormula()}"
 
-    visited.add(objectId)
-    unvisitedChildren = [
-      (label, child)
-      for label, child in self._tree_children()
-      if id(child) not in visited
-    ]
-    formatted = self._format(indent)
-    if not self.resolved and not unvisitedChildren:
-      formatted = f"\033[31m{formatted}\033[0m"
+  def printFormula(self):
+    print(self.getFullFormula())
+    return
 
-    lines = [formatted]
-    for label, child in unvisitedChildren:
-      childText = child._format_tree(indent + 2, visited)
-      if childText:
-        lines.append(f"{' ' * (indent + 1)}{label}:")
-        lines.append(childText)
-    return "\n".join(lines)
+  def createMatrixRows(self, dimension: int):
+    row = MatrixRow()
+    if self.resolved:
+      row.setCoefficient(self.id, 1)
+      row.setConstant(self.coordinates[dimension])
+    else:
+      self.populateMatrixRow(row, dimension)
+    return [row]
 
-  def __str__(self) -> str:
-    return self._format_tree()
-
+  def populateMatrixRow(self, row: MatrixRow, dimension: int):
+    raise NotImplementedError()
 
 class FixedLocationData(LocationData):
   def __init__(self, id: str, fixedCoords: tuple[int, int]):
@@ -101,6 +101,9 @@ class FixedLocationData(LocationData):
   def calculate(self):
     # no-op
     return
+
+  def getFormula(self, showResolvedDependencyNames = True):
+    return str(self.coordinates)
 
 class RelativeLocationData(LocationData):
   def __init__(self, id: str, dependencyId: str, relativeCoords: tuple[int, int]):
@@ -115,11 +118,17 @@ class RelativeLocationData(LocationData):
       dependency.coordinates[1] + self.relativeCoords[1]
     )
 
-  def _format(self, indent: int = 0) -> str:
-    return (
-      f"{super()._format(indent)}\n"
-      f"{' ' * (indent + 1)}relativeCoords={self.relativeCoords}"
-    )
+  def getFormula(self, showResolvedDependencyNames = True):
+    if self.relativeCoords == (0,0):
+      if self.id == self.dependencies[0]:
+        return "REDUNDANT"
+      return f"{self.getDependencyString(self.dependencies[0], showResolvedDependencyNames)}"
+    return f"{self.getDependencyString(self.dependencies[0], showResolvedDependencyNames)} + {self.relativeCoords}"
+
+  def populateMatrixRow(self, row: MatrixRow, dimension: int):
+    row.setCoefficient(self.id, 1)
+    row.setCoefficient(self.dependencies[0], -1)
+    row.setConstant(self.relativeCoords[dimension])
 
 class BetweenLocationData(LocationData):
   def __init__(self, id: str, dependencies: tuple[str, str]):
@@ -130,9 +139,21 @@ class BetweenLocationData(LocationData):
     dependency1 = allLocationData[self.dependencies[0]]
     dependency2 = allLocationData[self.dependencies[1]]
     self.coordinates = (
-      (dependency1.coordinates[0] + dependency2.coordinates[0]) // 2,
-      (dependency1.coordinates[1] + dependency2.coordinates[1]) // 2
+      (dependency1.coordinates[0] + dependency2.coordinates[0]) / 2,
+      (dependency1.coordinates[1] + dependency2.coordinates[1]) / 2
     )
+
+  def getFormula(self, showResolvedDependencyNames = True):
+    dependency1DisplayValue = self.getDependencyString(self.dependencies[0], showResolvedDependencyNames)
+    dependency2DisplayValue = self.getDependencyString(self.dependencies[1], showResolvedDependencyNames)
+    alpha = sorted([dependency1DisplayValue, dependency2DisplayValue])
+    dependency1DisplayValue, dependency2DisplayValue = alpha[0], alpha[1]
+    return f"({dependency1DisplayValue} + {dependency2DisplayValue}) / 2"
+
+  def populateMatrixRow(self, row: MatrixRow, dimension: int):
+    row.setCoefficient(self.id, 2)
+    row.setCoefficient(self.dependencies[0], -1)
+    row.setCoefficient(self.dependencies[1], -1)
 
 class VectorLocationData(LocationData):
   def __init__(self, id: str, dependencies: tuple[str, str]):
@@ -150,6 +171,14 @@ class VectorLocationData(LocationData):
       2 * dependency1.coordinates[1] - dependency2.coordinates[1]
     )
 
+  def getFormula(self, showResolvedDependencyNames = True):
+    return f"2 * {self.getDependencyString(self.dependencies[0], showResolvedDependencyNames)} - {self.getDependencyString(self.dependencies[1], showResolvedDependencyNames)}"
+
+  def populateMatrixRow(self, row: MatrixRow, dimension: int):
+    row.setCoefficient(self.id, 1)
+    row.setCoefficient(self.dependencies[0], -2)
+    row.setCoefficient(self.dependencies[1], 1)
+
 class CombinedLocationData(LocationData):
   def __init__(self, id: str, locationDataA: LocationData, locationDataB: LocationData):
     children = []
@@ -164,26 +193,22 @@ class CombinedLocationData(LocationData):
     self.children = children
     super().__init__(id, [])
 
-  def resolve(self, callerChain: list[str] = [], shouldPrint = True):
+  def resolve(self, callerChain: tuple[str, ...] | None = None):
+    if callerChain is None:
+      callerChain = ()
     if (self.id in callerChain):
       return False
-    # if shouldPrint:
-      # print(f"Resolving {self.id}, callerChain={callerChain}")
 
     anyResolved = False
     for child in self.children:
-      if child.resolve(callerChain, False):
+      if child.resolve(callerChain):
         anyResolved = True
+        break
 
     if anyResolved:
       self.calculate()
       self.resolved = True
-      # if shouldPrint:
-        # print(f"Resolved {self.id} with coordinates {self.coordinates}")
       return True
-    # if shouldPrint:
-      # print(f"Failed to resolve any child dependency for {self.id}")
-      # print(self)
     return False
 
   def calculate(self):
@@ -192,21 +217,45 @@ class CombinedLocationData(LocationData):
         self.coordinates = child.coordinates
         break
 
-  def _format(self, indent: int = 0) -> str:
-    return super()._format(indent)
+  def printFormula(self):
+    # if self.coordinates is None:
+    for child in self.children:
+      print(child.getFullFormula())
 
-  def _tree_children(self) -> list[tuple[str, LocationData]]:
-    children = super()._tree_children()
-    children.extend(("constraint", child) for child in self.children)
-    return children
+  def createMatrixRows(self, dimension: int):
+    if self.resolved:
+      row = MatrixRow()
+      row.setCoefficient(self.id, 1)
+      row.setConstant(self.coordinates[dimension])
+      return [row]
+    else:
+      return [
+        row
+        for child in self.children
+        for row in child.createMatrixRows(dimension)
+      ]
 
 vectorLocationData = []
 
+def formulaExists(newLocation: LocationData):
+  if newLocation.id not in allLocationData:
+    return False
+  existingLocation = allLocationData[newLocation.id]
+  if isinstance(existingLocation, CombinedLocationData):
+    for child in existingLocation.children:
+      if child.getFormula() == newLocation.getFormula():
+        return True
+    return False
+  return existingLocation.getFormula() == newLocation.getFormula()
+
 def storeLocationData(newLocation: LocationData):
+  if not isinstance(newLocation, CombinedLocationData) and formulaExists(newLocation):
+    return False
   if newLocation.id in allLocationData:
     allLocationData[newLocation.id] = CombinedLocationData(newLocation.id, allLocationData[newLocation.id], newLocation)
   else:
     allLocationData[newLocation.id] = newLocation
+  return True
 
 def processRow(row: str):
   id, instructions = row.split(" is ")
@@ -248,39 +297,136 @@ for values in vectorLocationData:
   for other in vectorLocationData:
     if other.id != values.id and set(other.dependencies) == set(values.dependencies):
       storeLocationData(RelativeLocationData(values.id, other.id, (0, 0)))
+      storeLocationData(RelativeLocationData(other.id, values.id, (0, 0)))
+    elif other.id == values.id and other.dependencies[0] != values.dependencies[0] and other.dependencies[1] == values.dependencies[1]:
+      storeLocationData(RelativeLocationData(other.dependencies[0], values.dependencies[0], (0, 0)))
+      storeLocationData(RelativeLocationData(values.dependencies[0], other.dependencies[0], (0, 0)))
+
+def deleteDuplicates():
+  deleteCount = 0
+  for location in allLocationData.values():
+    if isinstance(location, CombinedLocationData):
+      newChildren = []
+      seen = set(["REDUNDANT"])
+      for child in location.children:
+        formula = child.getFormula()
+        if formula not in seen:
+          seen.add(formula)
+          newChildren.append(child)
+        else:
+          deleteCount += 1
+      location.children = newChildren
+  return deleteCount
+
+deleteDuplicates()
+hasAdditions = True
+while hasAdditions:
+  hasAdditions = False
+  for location in allLocationData.values():
+    if isinstance(location, CombinedLocationData):
+      relativeChildren = [child for child in location.children if isinstance(child, RelativeLocationData)]
+      for i, child in enumerate(relativeChildren):
+        for nextChild in relativeChildren[i+1:]:
+          depA = child.dependencies[0]
+          depB = nextChild.dependencies[0]
+          if depA == depB:
+            continue
+          diff = (nextChild.relativeCoords[0] - child.relativeCoords[0], nextChild.relativeCoords[1] - child.relativeCoords[1])
+          newA = RelativeLocationData(depA, depB, diff)
+          newB = RelativeLocationData(depB, depA, (-diff[0], -diff[1]))
+          hasAdditions |= storeLocationData(newA)
+          hasAdditions |= storeLocationData(newB)
+
+requiredVariableName = "X"
+
+def replaceReferences(frm: str, to: str):
+  for location in allLocationData.values():
+    children = [location]
+    if isinstance(location, CombinedLocationData):
+      children = location.children
+    for child in children:
+      newDependencies = []
+      for dependency in child.dependencies:
+        if dependency == frm:
+          newDependencies.append(to)
+        else:
+          newDependencies.append(dependency)
+      child.dependencies = newDependencies
 
 
+def consolidateVariables():
+  replaceHappened = True
+  while replaceHappened:
+    replaceHappened = False
+    for location in allLocationData.values():
+      if replaceHappened: break
+      relativeChildren = []
+      if isinstance(location, CombinedLocationData):
+        relativeChildren = [child for child in location.children if isinstance(child, RelativeLocationData)]
+      elif isinstance(location, RelativeLocationData):
+        relativeChildren = [location]
+      for relativeChild in relativeChildren:
+        if replaceHappened: break
+        if relativeChild.relativeCoords == (0, 0) and relativeChild.dependencies[0] != requiredVariableName:
+          itemToRemove = allLocationData[relativeChild.dependencies[0]]
+          del allLocationData[itemToRemove.id]
+          sys.stdout.flush()
 
-# print(allLocationData["NSDJHS"])
-# print(allLocationData["TMJ"])
+          itemToRemove.id = relativeChild.id
+          if isinstance(itemToRemove, CombinedLocationData):
+            for item in itemToRemove.children:
+              item.id = relativeChild.id
+          storeLocationData(itemToRemove)
+          sys.stdout.flush()
+          replaceReferences(relativeChild.dependencies[0], relativeChild.id)
+          deleteDuplicates()
+          replaceHappened = True
+      if replaceHappened: break
 
-# anyResolved = True
-# while any(not locationData.resolved for locationData in allLocationData.values()):
-#   anyResolved = False
-#   for locationData in allLocationData.values():
-#     if not locationData.resolved and locationData.resolve():
-#       anyResolved = True
-#   if not anyResolved:
-#     print("No progress can be made, stopping resolution.")
-#     # print out the first one that is still not resolved
-#     for locationData in allLocationData.values():
-#       if not locationData.resolved:
-#         print(locationData.id)
-#         break
-#     break
-# for locationData in allLocationData.values():
-#   print(locationData)
+consolidateVariables()
 
-allLocationData["X"].resolve()
-print(resolutionCount)
-resolutionCount = 0
-allLocationData["X"].resolve()
-print(resolutionCount)
-resolutionCount = 0
-allLocationData["X"].resolve()
-print(resolutionCount)
-# print(allLocationData["X"])
+def solveCoordinates(dimension: int, traceRows: bool = False):
+  matrix = []
+  for location in allLocationData.values():
+    rows = location.createMatrixRows(dimension)
+    matrix.extend([row.value for row in rows])
+
+  matrix.sort(key=lambda x: next((i for i, val in enumerate(x) if val != 0), None))
+
+  nextRow = 0
+  for column in range(len(allIds)):
+    offset = nextRow
+    while offset < len(matrix) and matrix[offset][column] == 0:
+      offset += 1
+    if offset >= len(matrix):
+      continue
+    if offset > nextRow:
+      matrix[nextRow], matrix[offset] = matrix[offset], matrix[nextRow]
+
+    divider = matrix[nextRow][column]
+    for col in range(len(matrix[nextRow])):
+      matrix[nextRow][col] /= divider
+    index = 0
+    while index < len(matrix):
+      if index == nextRow or matrix[index][column] == 0:
+        index += 1
+        continue
+      factor = matrix[index][column]
+      for col in range(len(matrix[index])):
+        matrix[index][col] -= factor * matrix[nextRow][col]
+      index += 1
+    nextRow += 1
+
+  output = dict()
+  for row in matrix:
+    coefficientColumns = [i for i, val in enumerate(row[:-1]) if val != 0]
+    if len(coefficientColumns) == 1:
+      column = coefficientColumns[0]
+      output[allIds[column]] = int(row[-1] / row[column])
+  return output
 
 
+xResults = solveCoordinates(0)
+yResults = solveCoordinates(1)
 
-# JH is between DTCGGQ and X
+print(xResults["X"], yResults["X"])
